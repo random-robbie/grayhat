@@ -78,8 +78,10 @@ Tables go to stdout; counts, notices and scroll progress go to stderr, so
 Scrolling ([docs](https://buckets.grayhatwarfare.com/docs/api/v2/scrolling-api)) is
 supported wherever the API offers `paging-mode=scrolling`: `buckets files`,
 `shorteners urls`, `git files/repos/users/email-domains`. `--all` pages through
-the whole result set automatically (enterprise plans); `--scroll-id` resumes a
-scroll manually.
+the whole result set automatically; `--scroll-id` resumes a scroll manually.
+Scrolling itself is Enterprise-gated, so on other plans `--all` detects the
+vendor's 401 and transparently falls back to offset paging (`start`/`limit`
+walk) — same results, no extra flags needed.
 
 ## Plan notes
 

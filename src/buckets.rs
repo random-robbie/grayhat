@@ -90,9 +90,9 @@ pub struct FilesV2 {
     /// Maximum file size in bytes
     #[arg(long = "size-to", value_name = "BYTES")]
     size_to: Option<i64>,
-    /// Results per page (1-1000)
-    #[arg(long, default_value_t = 100, value_name = "N")]
-    limit: u32,
+    /// Results per page (1-1000; default 100, or 1000 with --all)
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
     /// Paging mode: offset | scrolling (scrolling needs an enterprise plan)
     #[arg(long = "paging-mode", value_name = "MODE")]
     paging_mode: Option<String>,
@@ -107,7 +107,11 @@ pub struct FilesV2 {
     all: bool,
 }
 
-fn files_v2_url(a: &FilesV2, scroll_id: Option<&str>) -> String {
+fn files_v2_url(
+    a: &FilesV2,
+    scroll_id: Option<&str>,
+    page: Option<(u64, u32)>,
+) -> String {
     let mut q = Query::new();
     if let Some(sid) = scroll_id {
         // Scrolling follow-ups carry only these two params (scrolling docs).
@@ -131,8 +135,13 @@ fn files_v2_url(a: &FilesV2, scroll_id: Option<&str>) -> String {
     q.push_opt("last-modified-to", &a.last_modified_to);
     q.push_opt("size-from", &a.size_from);
     q.push_opt("size-to", &a.size_to);
-    q.push("limit", a.limit);
-    let scrolling = a.all || a.paging_mode.as_deref() == Some("scrolling");
+    let scrolling =
+        page.is_none() && (a.all || a.paging_mode.as_deref() == Some("scrolling"));
+    let limit = match page {
+        Some((_, l)) => l,
+        None => a.limit.unwrap_or(if scrolling { 1000 } else { 100 }),
+    };
+    q.push("limit", limit);
     if scrolling {
         q.push("paging-mode", "scrolling");
         // --all always starts from the beginning; ignore a stale --scroll-id
@@ -141,7 +150,10 @@ fn files_v2_url(a: &FilesV2, scroll_id: Option<&str>) -> String {
         }
     } else {
         q.push_opt("paging-mode", &a.paging_mode);
-        q.push("start", a.start);
+        match page {
+            Some((s, _)) => q.push("start", s),
+            None => q.push("start", a.start),
+        }
     }
     format!("{BUCKETS_BASE}/api/v2/files{}", q.build())
 }
@@ -179,15 +191,17 @@ async fn files_v2(a: &FilesV2, ctx: &Ctx) -> Result<()> {
         }
         let out = fetch_all(
             ctx,
-            files_v2_url(a, None),
+            files_v2_url(a, None, None),
             files_v2_scroll_url,
+            |s, l| files_v2_url(a, None, Some((s, l))),
             "files",
+            a.limit.unwrap_or(1000),
         )
         .await?;
         let rows: Vec<Vec<String>> = out.items.iter().map(file_v2_row).collect();
         render::emit_list(ctx, "files", &out.items, out.total, FILES_V2_HEADERS, rows)
     } else {
-        let v = ctx.client.get_json(&files_v2_url(a, None)).await?;
+        let v = ctx.client.get_json(&files_v2_url(a, None, None)).await?;
         if ctx.json {
             println!("{}", v.raw);
             return Ok(());

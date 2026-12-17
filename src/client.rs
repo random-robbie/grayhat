@@ -199,13 +199,34 @@ pub struct ScrollOutcome {
     pub pages: u64,
 }
 
+/// Fetch the whole result set: try the scrolling API first, and fall back
+/// to offset paging when the account is not Enterprise (the vendor gates
+/// scrolling behind a 401).
+pub async fn fetch_all(
+    ctx: &Ctx,
+    first_url: String,
+    scroll_url: impl Fn(&str) -> String,
+    offset_url: impl Fn(u64, u32) -> String,
+    items_key: &str,
+    page_size: u32,
+) -> Result<ScrollOutcome> {
+    match scroll_pass(ctx, &first_url, scroll_url, items_key).await {
+        Ok(out) => Ok(out),
+        Err(e) if is_enterprise_gate(&e) => {
+            eprintln!("note: scrolling is Enterprise-only; falling back to offset paging");
+            offset_pass(ctx, &offset_url, items_key, page_size).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Follow the scrolling API until `meta.nextScrollId` is gone.
 ///
 /// The first request uses `first_url`; every follow-up carries only
 /// `paging-mode=scrolling` and `scroll-id` (per the scrolling docs).
-pub async fn fetch_all(
+async fn scroll_pass(
     ctx: &Ctx,
-    first_url: String,
+    first_url: &str,
     scroll_url: impl Fn(&str) -> String,
     items_key: &str,
 ) -> Result<ScrollOutcome> {
@@ -218,7 +239,7 @@ pub async fn fetch_all(
     let mut next: Option<String> = None;
     loop {
         let url = match &next {
-            None => first_url.clone(),
+            None => first_url.to_string(),
             Some(id) => scroll_url(id),
         };
         let v = ctx.client.get_json(&url).await?;
@@ -258,6 +279,87 @@ pub async fn fetch_all(
         eprintln!("notice: {n}");
     }
     Ok(out)
+}
+
+/// Offset-paging fallback for non-Enterprise accounts: walk `start`/`limit`
+/// pages until the result set is exhausted.
+async fn offset_pass(
+    ctx: &Ctx,
+    offset_url: &dyn Fn(u64, u32) -> String,
+    items_key: &str,
+    page_size: u32,
+) -> Result<ScrollOutcome> {
+    let mut out = ScrollOutcome {
+        items: Vec::new(),
+        total: None,
+        notices: Vec::new(),
+        pages: 0,
+    };
+    let mut start: u64 = 0;
+    loop {
+        let v = ctx.client.get_json(&offset_url(start, page_size)).await?;
+        out.pages += 1;
+        if out.total.is_none() {
+            out.total = v
+                .pointer("/meta/results")
+                .and_then(crate::render::as_i64)
+                .or_else(|| v.get("urlsCount").and_then(crate::render::as_i64));
+        }
+        if let Some(n) = v.pointer("/meta/notice").and_then(Value::as_str) {
+            if !out.notices.iter().any(|x| x == n) {
+                out.notices.push(n.to_string());
+            }
+        }
+        let batch = v
+            .get(items_key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let count = batch.len() as u64;
+        out.items.extend(batch);
+        eprint!(
+            "\rpage {}: {count} items ({} collected)",
+            out.pages,
+            out.items.len()
+        );
+        if count == 0 {
+            break;
+        }
+        if let Some(t) = out.total {
+            if t > 0 && start + count >= t as u64 {
+                break;
+            }
+        }
+        start += count;
+    }
+    eprintln!();
+    for n in &out.notices {
+        eprintln!("notice: {n}");
+    }
+    Ok(out)
+}
+
+/// The vendor gates the scrolling API behind the Enterprise plan with a 401.
+fn is_enterprise_gate(e: &anyhow::Error) -> bool {
+    let m = e.to_string();
+    m.contains("Enterprise") && m.contains("401")
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::is_enterprise_gate;
+
+    #[test]
+    fn vendor_gate_detected_only_on_enterprise_401() {
+        let gate = anyhow::anyhow!(
+            "Using a paging mode other than offset is only available for Enterprise users. \
+             Please purchase an Enterprise account to scroll an unlimited number of results. \
+             (HTTP 401 Unauthorized)"
+        );
+        assert!(is_enterprise_gate(&gate));
+        let auth = anyhow::anyhow!("You don't have access to API. (HTTP 401 Unauthorized)");
+        assert!(!is_enterprise_gate(&auth));
+    }
 }
 
 #[cfg(test)]

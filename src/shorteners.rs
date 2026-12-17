@@ -31,9 +31,9 @@ pub struct Urls {
     /// Result-set offset (path segment)
     #[arg(long, default_value_t = 0, value_name = "N")]
     start: u64,
-    /// Results per page, 1-1000 (path segment)
-    #[arg(long, default_value_t = 100, value_name = "N")]
-    limit: u32,
+    /// Results per page, 1-1000 (path segment; default 100, or 1000 with --all)
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
     /// Search query
     #[arg(long, value_name = "QUERY")]
     keywords: Option<String>,
@@ -73,8 +73,9 @@ fn urls_scroll_url(scroll_id: &str) -> String {
     format!("{SHORTENERS_BASE}/api/v1/files{}", q.build())
 }
 
-fn urls_url(a: &Urls) -> String {
-    let scrolling = a.all || a.paging_mode.as_deref() == Some("scrolling");
+fn urls_url(a: &Urls, page: Option<(u64, u32)>) -> String {
+    let scrolling =
+        page.is_none() && (a.all || a.paging_mode.as_deref() == Some("scrolling"));
     let mut q = Query::new();
     if scrolling {
         // Scrolling requests carry no path segments (per the docs example).
@@ -98,12 +99,15 @@ fn urls_url(a: &Urls) -> String {
     q.push_opt("noautocorrect", &a.noautocorrect);
     q.push_opt("order", &a.order);
     q.push_opt("direction", &a.direction);
+    if let Some((s, l)) = page {
+        return format!("{SHORTENERS_BASE}/api/v1/files/{s}/{l}{}", q.build());
+    }
     q.push_opt("paging-mode", &a.paging_mode);
     q.push_opt("scroll-id", &a.scroll_id);
     format!(
         "{SHORTENERS_BASE}/api/v1/files/{}/{}{}",
         a.start,
-        a.limit,
+        a.limit.unwrap_or(100),
         q.build()
     )
 }
@@ -145,11 +149,19 @@ async fn urls(a: &Urls, ctx: &Ctx) -> Result<()> {
         if a.paging_mode.as_deref() == Some("offset") {
             bail!("--all implies scrolling paging; remove --paging-mode offset");
         }
-        let out = fetch_all(ctx, urls_url(a), urls_scroll_url, "urls").await?;
+        let out = fetch_all(
+            ctx,
+            urls_url(a, None),
+            urls_scroll_url,
+            |s, l| urls_url(a, Some((s, l))),
+            "urls",
+            a.limit.unwrap_or(1000),
+        )
+        .await?;
         let rows: Vec<Vec<String>> = out.items.iter().map(url_row).collect();
         render::emit_list(ctx, "urls", &out.items, out.total, URL_HEADERS, rows)
     } else {
-        let v = ctx.client.get_json(&urls_url(a)).await?;
+        let v = ctx.client.get_json(&urls_url(a, None)).await?;
         if ctx.json {
             println!("{}", v.raw);
             return Ok(());

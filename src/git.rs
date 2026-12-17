@@ -91,9 +91,9 @@ pub struct Files {
     /// Result-set offset
     #[arg(long, default_value_t = 0, value_name = "N")]
     start: u64,
-    /// Results per page (1-1000)
-    #[arg(long, default_value_t = 100, value_name = "N")]
-    limit: u32,
+    /// Results per page (1-1000; default 100, or 1000 with --all)
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
     /// Sort by: size | lastModified | created
     #[arg(long, value_name = "PROP")]
     order: Option<String>,
@@ -111,8 +111,9 @@ pub struct Files {
     all: bool,
 }
 
-fn files_url(a: &Files) -> String {
-    let scrolling = a.all || a.paging_mode.as_deref() == Some("scrolling");
+fn files_url(a: &Files, page: Option<(u64, u32)>) -> String {
+    let scrolling =
+        page.is_none() && (a.all || a.paging_mode.as_deref() == Some("scrolling"));
     let mut q = Query::new();
     q.push_opt("keywords", &a.keywords);
     q.push_opt("repository", &a.repository);
@@ -131,7 +132,11 @@ fn files_url(a: &Files) -> String {
     q.push_opt("size-from", &a.size_from);
     q.push_opt("size-to", &a.size_to);
     q.push_opt("source", &a.source);
-    q.push("limit", a.limit);
+    let limit = match page {
+        Some((_, l)) => l,
+        None => a.limit.unwrap_or(if scrolling { 1000 } else { 100 }),
+    };
+    q.push("limit", limit);
     q.push_opt("order", &a.order);
     q.push_opt("direction", &a.direction);
     if scrolling {
@@ -141,7 +146,10 @@ fn files_url(a: &Files) -> String {
         }
     } else {
         q.push_opt("paging-mode", &a.paging_mode);
-        q.push("start", a.start);
+        match page {
+            Some((s, _)) => q.push("start", s),
+            None => q.push("start", a.start),
+        }
     }
     format!("{GIT_BASE}/api/v1/files{}", q.build())
 }
@@ -182,11 +190,19 @@ async fn files(a: &Files, ctx: &Ctx) -> Result<()> {
         if a.paging_mode.as_deref() == Some("offset") {
             bail!("--all implies scrolling paging; remove --paging-mode offset");
         }
-        let out = fetch_all(ctx, files_url(a), |sid| scroll_url("files", sid), "files").await?;
+        let out = fetch_all(
+            ctx,
+            files_url(a, None),
+            |sid| scroll_url("files", sid),
+            |s, l| files_url(a, Some((s, l))),
+            "files",
+            a.limit.unwrap_or(1000),
+        )
+        .await?;
         let rows: Vec<Vec<String>> = out.items.iter().map(file_row).collect();
         render::emit_list(ctx, "files", &out.items, out.total, FILES_HEADERS, rows)
     } else {
-        let v = ctx.client.get_json(&files_url(a)).await?;
+        let v = ctx.client.get_json(&files_url(a, None)).await?;
         if ctx.json {
             println!("{}", v.raw);
             return Ok(());
@@ -228,9 +244,9 @@ pub struct Repos {
     /// Result-set offset
     #[arg(long, default_value_t = 0, value_name = "N")]
     start: u64,
-    /// Results per page (1-1000)
-    #[arg(long, default_value_t = 100, value_name = "N")]
-    limit: u32,
+    /// Results per page (1-1000; default 100, or 1000 with --all)
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
     /// Sort by: totalFiles
     #[arg(long, value_name = "PROP")]
     order: Option<String>,
@@ -248,15 +264,20 @@ pub struct Repos {
     all: bool,
 }
 
-fn repos_url(a: &Repos) -> String {
-    let scrolling = a.all || a.paging_mode.as_deref() == Some("scrolling");
+fn repos_url(a: &Repos, page: Option<(u64, u32)>) -> String {
+    let scrolling =
+        page.is_none() && (a.all || a.paging_mode.as_deref() == Some("scrolling"));
     let mut q = Query::new();
     q.push_opt("filter", &a.filter);
     q.push_opt("source", &a.source);
     q.push_opt("user", &a.user);
     q.push_opt("email-domain", &a.email_domain);
     q.push_opt("show-empty", &a.show_empty);
-    q.push("limit", a.limit);
+    let limit = match page {
+        Some((_, l)) => l,
+        None => a.limit.unwrap_or(if scrolling { 1000 } else { 100 }),
+    };
+    q.push("limit", limit);
     q.push_opt("order", &a.order);
     q.push_opt("direction", &a.direction);
     if scrolling {
@@ -266,7 +287,10 @@ fn repos_url(a: &Repos) -> String {
         }
     } else {
         q.push_opt("paging-mode", &a.paging_mode);
-        q.push("start", a.start);
+        match page {
+            Some((s, _)) => q.push("start", s),
+            None => q.push("start", a.start),
+        }
     }
     format!("{GIT_BASE}/api/v1/repositories{}", q.build())
 }
@@ -276,9 +300,15 @@ async fn repos(a: &Repos, ctx: &Ctx) -> Result<()> {
         if a.paging_mode.as_deref() == Some("offset") {
             bail!("--all implies scrolling paging; remove --paging-mode offset");
         }
-        let out =
-            fetch_all(ctx, repos_url(a), |sid| scroll_url("repositories", sid), "repositories")
-                .await?;
+        let out = fetch_all(
+            ctx,
+            repos_url(a, None),
+            |sid| scroll_url("repositories", sid),
+            |s, l| repos_url(a, Some((s, l))),
+            "repositories",
+            a.limit.unwrap_or(1000),
+        )
+        .await?;
         let rows: Vec<Vec<String>> = out
             .items
             .iter()
@@ -300,7 +330,7 @@ async fn repos(a: &Repos, ctx: &Ctx) -> Result<()> {
             rows,
         )
     } else {
-        let v = ctx.client.get_json(&repos_url(a)).await?;
+        let v = ctx.client.get_json(&repos_url(a, None)).await?;
         if ctx.json {
             println!("{}", v.raw);
             return Ok(());
@@ -350,9 +380,9 @@ pub struct Users {
     /// Result-set offset
     #[arg(long, default_value_t = 0, value_name = "N")]
     start: u64,
-    /// Results per page (1-1000)
-    #[arg(long, default_value_t = 100, value_name = "N")]
-    limit: u32,
+    /// Results per page (1-1000; default 100, or 1000 with --all)
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
     /// Paging mode: offset | scrolling
     #[arg(long = "paging-mode", value_name = "MODE")]
     paging_mode: Option<String>,
@@ -364,13 +394,18 @@ pub struct Users {
     all: bool,
 }
 
-fn users_url(a: &Users) -> String {
-    let scrolling = a.all || a.paging_mode.as_deref() == Some("scrolling");
+fn users_url(a: &Users, page: Option<(u64, u32)>) -> String {
+    let scrolling =
+        page.is_none() && (a.all || a.paging_mode.as_deref() == Some("scrolling"));
     let mut q = Query::new();
     q.push_opt("filter", &a.filter);
     q.push_opt("repository", &a.repository);
     q.push_opt("email-domain", &a.email_domain);
-    q.push("limit", a.limit);
+    let limit = match page {
+        Some((_, l)) => l,
+        None => a.limit.unwrap_or(if scrolling { 1000 } else { 100 }),
+    };
+    q.push("limit", limit);
     if scrolling {
         q.push("paging-mode", "scrolling");
         if !a.all {
@@ -378,7 +413,10 @@ fn users_url(a: &Users) -> String {
         }
     } else {
         q.push_opt("paging-mode", &a.paging_mode);
-        q.push("start", a.start);
+        match page {
+            Some((s, _)) => q.push("start", s),
+            None => q.push("start", a.start),
+        }
     }
     format!("{GIT_BASE}/api/v1/users{}", q.build())
 }
@@ -388,7 +426,15 @@ async fn users(a: &Users, ctx: &Ctx) -> Result<()> {
         if a.paging_mode.as_deref() == Some("offset") {
             bail!("--all implies scrolling paging; remove --paging-mode offset");
         }
-        let out = fetch_all(ctx, users_url(a), |sid| scroll_url("users", sid), "users").await?;
+        let out = fetch_all(
+            ctx,
+            users_url(a, None),
+            |sid| scroll_url("users", sid),
+            |s, l| users_url(a, Some((s, l))),
+            "users",
+            a.limit.unwrap_or(1000),
+        )
+        .await?;
         let rows: Vec<Vec<String>> = out.items.iter().map(user_row).collect();
         render::emit_list(
             ctx,
@@ -399,7 +445,7 @@ async fn users(a: &Users, ctx: &Ctx) -> Result<()> {
             rows,
         )
     } else {
-        let v = ctx.client.get_json(&users_url(a)).await?;
+        let v = ctx.client.get_json(&users_url(a, None)).await?;
         if ctx.json {
             println!("{}", v.raw);
             return Ok(());
@@ -444,9 +490,9 @@ pub struct EmailDomains {
     /// Result-set offset
     #[arg(long, default_value_t = 0, value_name = "N")]
     start: u64,
-    /// Results per page (1-1000)
-    #[arg(long, default_value_t = 100, value_name = "N")]
-    limit: u32,
+    /// Results per page (1-1000; default 100, or 1000 with --all)
+    #[arg(long, value_name = "N")]
+    limit: Option<u32>,
     /// Sort by: totalRepositories | totalUsers
     #[arg(long, value_name = "PROP")]
     order: Option<String>,
@@ -464,11 +510,16 @@ pub struct EmailDomains {
     all: bool,
 }
 
-fn email_domains_url(a: &EmailDomains) -> String {
-    let scrolling = a.all || a.paging_mode.as_deref() == Some("scrolling");
+fn email_domains_url(a: &EmailDomains, page: Option<(u64, u32)>) -> String {
+    let scrolling =
+        page.is_none() && (a.all || a.paging_mode.as_deref() == Some("scrolling"));
     let mut q = Query::new();
     q.push_opt("filter", &a.filter);
-    q.push("limit", a.limit);
+    let limit = match page {
+        Some((_, l)) => l,
+        None => a.limit.unwrap_or(if scrolling { 1000 } else { 100 }),
+    };
+    q.push("limit", limit);
     q.push_opt("order", &a.order);
     q.push_opt("direction", &a.direction);
     if scrolling {
@@ -478,7 +529,10 @@ fn email_domains_url(a: &EmailDomains) -> String {
         }
     } else {
         q.push_opt("paging-mode", &a.paging_mode);
-        q.push("start", a.start);
+        match page {
+            Some((s, _)) => q.push("start", s),
+            None => q.push("start", a.start),
+        }
     }
     format!("{GIT_BASE}/api/v1/email_domains{}", q.build())
 }
@@ -490,9 +544,11 @@ async fn email_domains(a: &EmailDomains, ctx: &Ctx) -> Result<()> {
         }
         let out = fetch_all(
             ctx,
-            email_domains_url(a),
+            email_domains_url(a, None),
             |sid| scroll_url("email_domains", sid),
+            |s, l| email_domains_url(a, Some((s, l))),
             "emailDomains",
+            a.limit.unwrap_or(1000),
         )
         .await?;
         let rows: Vec<Vec<String>> = out.items.iter().map(domain_row).collect();
@@ -505,7 +561,7 @@ async fn email_domains(a: &EmailDomains, ctx: &Ctx) -> Result<()> {
             rows,
         )
     } else {
-        let v = ctx.client.get_json(&email_domains_url(a)).await?;
+        let v = ctx.client.get_json(&email_domains_url(a, None)).await?;
         if ctx.json {
             println!("{}", v.raw);
             return Ok(());
