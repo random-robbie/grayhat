@@ -1,0 +1,18 @@
+[package]
+name = "grayhat"
+version = "0.1.0"
+edition = "2021"
+description = "CLI for the GrayhatWarfare APIs: buckets, shorteners and git indexes"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+comfy-table = "7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[profile.release]
+strip = true
